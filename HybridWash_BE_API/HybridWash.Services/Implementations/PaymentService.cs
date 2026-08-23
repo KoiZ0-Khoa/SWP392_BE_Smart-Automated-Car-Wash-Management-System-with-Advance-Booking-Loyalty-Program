@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using HybridWash.Repositories.Data;
+using HybridWash.Repositories.Interfaces;
 using HybridWash.Services.DTOs.Payment;
 using HybridWash.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
@@ -18,11 +19,17 @@ public class PaymentService : IPaymentService
     private readonly AutowashContext _context;
     private readonly PayOSClient _payOS;
     private readonly ILoyaltyService _loyaltyService;
+    private readonly ISystemParameterRepository _systemParameterRepo;
 
-    public PaymentService(AutowashContext context, IConfiguration configuration, ILoyaltyService loyaltyService)
+    public PaymentService(
+        AutowashContext context,
+        IConfiguration configuration,
+        ILoyaltyService loyaltyService,
+        ISystemParameterRepository systemParameterRepo)
     {
         _context = context;
         _loyaltyService = loyaltyService;
+        _systemParameterRepo = systemParameterRepo;
 
         // Initialize PayOS
         var clientId = configuration["PayOS:ClientId"];
@@ -58,7 +65,7 @@ public class PaymentService : IPaymentService
             throw new Exception($"Cannot create deposit link for booking with status: {booking.Status}");
         }
 
-        var systemParam = await _context.SystemParameters.FirstOrDefaultAsync(x => x.Id == 1);
+        var systemParam = await _systemParameterRepo.GetSystemParameterAsync();
         if (systemParam == null)
         {
             throw new Exception("System parameters not configured");
