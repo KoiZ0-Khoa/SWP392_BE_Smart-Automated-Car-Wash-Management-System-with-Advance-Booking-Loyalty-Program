@@ -98,6 +98,14 @@ namespace HybridWash.Repositories.Migrations
                         .HasColumnType("decimal(18, 2)")
                         .HasDefaultValue(0m);
 
+                    b.Property<string>("PaymentStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(20)")
+                        .HasDefaultValue("Unpaid");
+
                     b.Property<int?>("PromotionId")
                         .HasColumnType("int")
                         .HasColumnName("PromotionID");

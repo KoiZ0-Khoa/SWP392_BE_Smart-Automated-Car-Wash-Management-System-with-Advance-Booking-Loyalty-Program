@@ -1,3 +1,4 @@
+using HybridWash.Entities.Models;
 using HybridWash.Repositories.Interfaces;
 using HybridWash.Services.DTOs.Loyalty;
 using HybridWash.Services.Interfaces;
@@ -60,6 +61,7 @@ public class LoyaltyService : ILoyaltyService
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, 100);
 
         var (transactions, totalCount) = await _loyaltyRepository.GetPointTransactionsAsync(
             customerId,
@@ -86,18 +88,89 @@ public class LoyaltyService : ILoyaltyService
         };
     }
 
-    public async Task<int> CompleteBookingAndEarnPointsAsync(int bookingId, DateTime completedAt)
+    public async Task<int> EarnPointsForCompletedBookingAsync(int bookingId, DateTime earnedAt)
     {
-        var result = await _loyaltyRepository.CompleteBookingAndEarnPointsAsync(
-            bookingId,
-            _vndPerPoint,
-            completedAt);
+        ArgumentOutOfRangeException.ThrowIfLessThan(bookingId, 1);
+        if (earnedAt == default)
+        {
+            throw new ArgumentException("EarnedAt is required.", nameof(earnedAt));
+        }
 
-        if (result.CustomerId.HasValue)
+        var result = await _loyaltyRepository.ExecuteInSerializableTransactionAsync(async () =>
+        {
+            var booking = await _loyaltyRepository.GetBookingForUpdateAsync(bookingId)
+                ?? throw new KeyNotFoundException("Booking not found.");
+
+            var existingEarnTransaction = await _loyaltyRepository
+                .GetEarnTransactionByBookingIdAsync(bookingId);
+
+            if (existingEarnTransaction != null)
+            {
+                if (booking.Status is not ("Completed" or "CheckedOut"))
+                {
+                    throw new InvalidOperationException(
+                        $"Booking #{bookingId} already has an Earn ledger but its status is {booking.Status}.");
+                }
+
+                if (booking.PaymentStatus != "Paid")
+                {
+                    throw new InvalidOperationException(
+                        $"Booking #{bookingId} already has an Earn ledger but its payment status is {booking.PaymentStatus}.");
+                }
+
+                return new EarnOperationResult(0, booking.CustomerId, false);
+            }
+
+            if (booking.Status is not ("Completed" or "CheckedOut"))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot earn points for booking with status {booking.Status}.");
+            }
+
+            if (!booking.CustomerId.HasValue)
+            {
+                return new EarnOperationResult(0, null, false);
+            }
+
+            // Payment may be completed after the vehicle is checked out. In that
+            // case the PayOS webhook will call this method again to process Earn.
+            if (booking.PaymentStatus != "Paid")
+            {
+                return new EarnOperationResult(0, booking.CustomerId, false);
+            }
+
+            var customer = await _loyaltyRepository.GetCustomerForUpdateAsync(
+                    booking.CustomerId.Value)
+                ?? throw new KeyNotFoundException("Customer not found.");
+            var amountSpent = Math.Max(booking.FinalPrice ?? 0, 0);
+            var pointMultiplier = await _tierService.GetPointMultiplierAsync(
+                customer.CurrentTier);
+            var earnedPoints = decimal.ToInt32(Math.Floor(
+                amountSpent / _vndPerPoint * pointMultiplier));
+
+            customer.CurrentPoints = (customer.CurrentPoints ?? 0) + earnedPoints;
+            customer.TotalSpent = (customer.TotalSpent ?? 0) + amountSpent;
+
+            _loyaltyRepository.AddPointLedger(new PointLedger
+            {
+                CustomerId = customer.CustomerId,
+                BookingId = booking.BookingId,
+                Points = earnedPoints,
+                TransactionType = "Earn",
+                Description = $"Earned from completed booking #{booking.BookingId}",
+                ExpireDate = earnedAt.AddMonths(12),
+                CreatedAt = earnedAt
+            });
+
+            await _loyaltyRepository.SaveChangesAsync();
+            return new EarnOperationResult(earnedPoints, customer.CustomerId, true);
+        });
+
+        if (result.WasEarnProcessed && result.CustomerId.HasValue)
         {
             await _tierService.ReviewAfterCompletedBookingAsync(
                 result.CustomerId.Value,
-                completedAt);
+                earnedAt);
         }
 
         return result.EarnedPoints;
@@ -105,12 +178,80 @@ public class LoyaltyService : ILoyaltyService
 
     public async Task<PointExpiryResultDTO> ExpirePointsAsync(DateTime processedAt)
     {
-        var result = await _loyaltyRepository.ExpirePointsAsync(processedAt);
-        return new PointExpiryResultDTO
+        return await _loyaltyRepository.ExecuteInSerializableTransactionAsync(async () =>
         {
-            ProcessedCustomers = result.ProcessedCustomers,
-            ProcessedEarnTransactions = result.ProcessedEarnTransactions,
-            ExpiredPoints = result.ExpiredPoints
-        };
+            var customers = await _loyaltyRepository
+                .GetCustomersWithUnprocessedExpiredPointsAsync(processedAt);
+            var result = new PointExpiryResultDTO();
+
+            foreach (var customer in customers)
+            {
+                var ledgers = customer.PointLedgers
+                    .OrderBy(item => item.CreatedAt)
+                    .ThenBy(item => item.TransactionId)
+                    .ToList();
+                var earns = ledgers
+                    .Where(item => item.TransactionType == "Earn" && item.Points > 0)
+                    .ToList();
+
+                // Redemptions and previous expirations consume the oldest earned
+                // points first, so only the unused part of an Earn can expire.
+                var deductionsToAllocate = ledgers
+                    .Where(item => item.Points < 0)
+                    .Sum(item => -(long)item.Points);
+                var remainingPoints = new Dictionary<int, int>();
+                foreach (var earn in earns)
+                {
+                    var consumed = (int)Math.Min(earn.Points, deductionsToAllocate);
+                    remainingPoints[earn.TransactionId] = earn.Points - consumed;
+                    deductionsToAllocate -= consumed;
+                }
+
+                var processedForCustomer = false;
+                var availableBalance = Math.Max(customer.CurrentPoints ?? 0, 0);
+                foreach (var earn in earns.Where(item =>
+                    item.ExpireDate <= processedAt
+                    && !ledgers.Any(expiration =>
+                        expiration.TransactionType == "Expire"
+                        && expiration.SourceTransactionId == item.TransactionId)))
+                {
+                    var unusedPoints = remainingPoints[earn.TransactionId];
+                    var pointsToExpire = Math.Min(unusedPoints, availableBalance);
+                    var expiration = new PointLedger
+                    {
+                        CustomerId = customer.CustomerId,
+                        BookingId = earn.BookingId,
+                        SourceTransactionId = earn.TransactionId,
+                        Points = -pointsToExpire,
+                        TransactionType = "Expire",
+                        Description = pointsToExpire > 0
+                            ? $"Expired unused points from earn transaction #{earn.TransactionId}"
+                            : $"Expiration processed for earn transaction #{earn.TransactionId}; no unused points remained",
+                        CreatedAt = processedAt
+                    };
+
+                    _loyaltyRepository.AddPointLedger(expiration);
+                    ledgers.Add(expiration);
+                    availableBalance -= pointsToExpire;
+                    result.ExpiredPoints += pointsToExpire;
+                    result.ProcessedEarnTransactions++;
+                    processedForCustomer = true;
+                }
+
+                if (processedForCustomer)
+                {
+                    customer.CurrentPoints = availableBalance;
+                    result.ProcessedCustomers++;
+                }
+            }
+
+            await _loyaltyRepository.SaveChangesAsync();
+            return result;
+        });
     }
+
+    private sealed record EarnOperationResult(
+        int EarnedPoints,
+        int? CustomerId,
+        bool WasEarnProcessed);
 }

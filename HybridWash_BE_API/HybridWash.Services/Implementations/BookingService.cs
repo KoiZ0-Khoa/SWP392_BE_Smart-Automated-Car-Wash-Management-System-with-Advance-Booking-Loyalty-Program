@@ -132,6 +132,7 @@ namespace HybridWash.Services.Implementations
                 OriginalPrice = service.Price,
                 FinalPrice = benefit.FinalPrice,
                 Status = "Pending",
+                PaymentStatus = "Unpaid",
                 QrCode = Guid.NewGuid().ToString("N"),
                 CreatedAt = DateTime.UtcNow
             };
@@ -477,13 +478,24 @@ namespace HybridWash.Services.Implementations
 
             if (normalizedStatus is "Completed" or "CheckedOut")
             {
-                await _loyaltyService.CompleteBookingAndEarnPointsAsync(
-                    bookingId,
-                    DateTime.UtcNow);
+                if (booking.Status is not ("Washing" or "Completed" or "CheckedOut"))
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot complete booking from status {booking.Status}.");
+                }
 
                 booking.Status = normalizedStatus;
+                if (normalizedStatus == "CheckedOut")
+                {
+                    booking.PaymentStatus = "Paid";
+                }
+
                 foreach (var addOn in booking.BookingAddOns)
                     addOn.Status = "Completed";
+
+                await _loyaltyService.EarnPointsForCompletedBookingAsync(
+                    bookingId,
+                    DateTime.UtcNow);
             }
             else
             {
@@ -620,6 +632,7 @@ namespace HybridWash.Services.Implementations
             AddOns = MapAddOns(b.BookingAddOns, b.RewardRedemptions),
             QrCode = b.QrCode,
             Status = b.Status,
+            PaymentStatus = b.PaymentStatus,
             CreatedAt = b.CreatedAt
         };
 
@@ -649,6 +662,7 @@ namespace HybridWash.Services.Implementations
             AppliedReward = MapAppliedReward(b.RewardRedemptions),
             AddOns = MapAddOns(b.BookingAddOns, b.RewardRedemptions),
             Status = b.Status,
+            PaymentStatus = b.PaymentStatus,
             StaffId = b.StaffId,
             StaffName = b.Staff?.FullName,
             ActualWashTime = b.ActualWashTime,
