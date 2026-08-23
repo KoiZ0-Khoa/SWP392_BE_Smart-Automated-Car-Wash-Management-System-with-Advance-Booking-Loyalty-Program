@@ -186,30 +186,18 @@ namespace HybridWash.Services.Implementations
                     $"Booking must be Washing before check-out. Current status: {booking.Status}.");
             }
 
-            if (!booking.CustomerId.HasValue && booking.PaymentStatus != "Paid")
-            {
-                // For walk-in guests, check-out also confirms that staff
-                // collected the remaining amount directly at the shop.
-                booking.PaymentStatus = "Paid";
-                await _staffRepository.UpdateBookingAsync(booking);
-                await _staffRepository.SaveChangesAsync();
-            }
-
-            if (booking.PaymentStatus != "Paid")
-            {
-                throw new Exception(
-                    $"Booking must be fully paid before check-out. Current payment status: {booking.PaymentStatus}.");
-            }
-
-            await _loyaltyService.CompleteBookingAndEarnPointsAsync(
-                booking.BookingId,
-                DateTime.UtcNow);
-
+            // Staff check-out confirms that the remaining balance has been
+            // collected at the shop before the vehicle is handed over.
+            booking.PaymentStatus = "Paid";
             booking.Status = "CheckedOut";
             foreach (var addOn in booking.BookingAddOns)
             {
                 addOn.Status = "Completed";
             }
+
+            await _loyaltyService.EarnPointsForCompletedBookingAsync(
+                booking.BookingId,
+                DateTime.UtcNow);
             
             await _staffRepository.UpdateBookingAsync(booking);
             await _staffRepository.SaveChangesAsync();

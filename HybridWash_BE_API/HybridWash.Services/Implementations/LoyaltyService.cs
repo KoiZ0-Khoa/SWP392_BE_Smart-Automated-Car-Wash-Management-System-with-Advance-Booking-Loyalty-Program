@@ -88,12 +88,12 @@ public class LoyaltyService : ILoyaltyService
         };
     }
 
-    public async Task<int> CompleteBookingAndEarnPointsAsync(int bookingId, DateTime completedAt)
+    public async Task<int> EarnPointsForCompletedBookingAsync(int bookingId, DateTime earnedAt)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(bookingId, 1);
-        if (completedAt == default)
+        if (earnedAt == default)
         {
-            throw new ArgumentException("CompletedAt is required.", nameof(completedAt));
+            throw new ArgumentException("EarnedAt is required.", nameof(earnedAt));
         }
 
         var result = await _loyaltyRepository.ExecuteInSerializableTransactionAsync(async () =>
@@ -121,28 +121,22 @@ public class LoyaltyService : ILoyaltyService
                 return new EarnOperationResult(0, booking.CustomerId, false);
             }
 
-            if (booking.Status != "Washing")
+            if (booking.Status is not ("Completed" or "CheckedOut"))
             {
                 throw new InvalidOperationException(
-                    $"Cannot complete booking from status {booking.Status}.");
-            }
-
-            if (booking.PaymentStatus != "Paid")
-            {
-                throw new InvalidOperationException(
-                    $"Cannot complete booking before full payment. Current payment status: {booking.PaymentStatus}.");
-            }
-
-            booking.Status = "Completed";
-            foreach (var addOn in booking.BookingAddOns)
-            {
-                addOn.Status = "Completed";
+                    $"Cannot earn points for booking with status {booking.Status}.");
             }
 
             if (!booking.CustomerId.HasValue)
             {
-                await _loyaltyRepository.SaveChangesAsync();
                 return new EarnOperationResult(0, null, false);
+            }
+
+            // Payment may be completed after the vehicle is checked out. In that
+            // case the PayOS webhook will call this method again to process Earn.
+            if (booking.PaymentStatus != "Paid")
+            {
+                return new EarnOperationResult(0, booking.CustomerId, false);
             }
 
             var customer = await _loyaltyRepository.GetCustomerForUpdateAsync(
@@ -164,8 +158,8 @@ public class LoyaltyService : ILoyaltyService
                 Points = earnedPoints,
                 TransactionType = "Earn",
                 Description = $"Earned from completed booking #{booking.BookingId}",
-                ExpireDate = completedAt.AddMonths(12),
-                CreatedAt = completedAt
+                ExpireDate = earnedAt.AddMonths(12),
+                CreatedAt = earnedAt
             });
 
             await _loyaltyRepository.SaveChangesAsync();
@@ -176,7 +170,7 @@ public class LoyaltyService : ILoyaltyService
         {
             await _tierService.ReviewAfterCompletedBookingAsync(
                 result.CustomerId.Value,
-                completedAt);
+                earnedAt);
         }
 
         return result.EarnedPoints;

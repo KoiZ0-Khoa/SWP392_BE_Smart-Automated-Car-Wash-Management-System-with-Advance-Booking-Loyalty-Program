@@ -16,10 +16,15 @@ public class PaymentService : IPaymentService
 {
     private readonly AutowashContext _context;
     private readonly PayOSClient _payOS;
+    private readonly ILoyaltyService _loyaltyService;
 
-    public PaymentService(AutowashContext context, IConfiguration configuration)
+    public PaymentService(
+        AutowashContext context,
+        IConfiguration configuration,
+        ILoyaltyService loyaltyService)
     {
         _context = context;
+        _loyaltyService = loyaltyService;
 
         // Initialize PayOS
         var clientId = configuration["PayOS:ClientId"];
@@ -305,6 +310,15 @@ public class PaymentService : IPaymentService
             }
 
             await _context.SaveChangesAsync();
+
+            if (booking.PaymentStatus == "Paid"
+                && booking.Status is "Completed" or "CheckedOut")
+            {
+                await _loyaltyService.EarnPointsForCompletedBookingAsync(
+                    booking.BookingId,
+                    DateTime.UtcNow);
+            }
+
             Console.WriteLine(
                 $"[PayOS Webhook] Updated Booking #{bookingId}: Status={booking.Status}, PaymentStatus={booking.PaymentStatus}");
             return true;

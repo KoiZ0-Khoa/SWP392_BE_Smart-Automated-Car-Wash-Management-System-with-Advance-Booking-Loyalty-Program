@@ -478,13 +478,24 @@ namespace HybridWash.Services.Implementations
 
             if (normalizedStatus is "Completed" or "CheckedOut")
             {
-                await _loyaltyService.CompleteBookingAndEarnPointsAsync(
-                    bookingId,
-                    DateTime.UtcNow);
+                if (booking.Status is not ("Washing" or "Completed" or "CheckedOut"))
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot complete booking from status {booking.Status}.");
+                }
 
                 booking.Status = normalizedStatus;
+                if (normalizedStatus == "CheckedOut")
+                {
+                    booking.PaymentStatus = "Paid";
+                }
+
                 foreach (var addOn in booking.BookingAddOns)
                     addOn.Status = "Completed";
+
+                await _loyaltyService.EarnPointsForCompletedBookingAsync(
+                    bookingId,
+                    DateTime.UtcNow);
             }
             else
             {
