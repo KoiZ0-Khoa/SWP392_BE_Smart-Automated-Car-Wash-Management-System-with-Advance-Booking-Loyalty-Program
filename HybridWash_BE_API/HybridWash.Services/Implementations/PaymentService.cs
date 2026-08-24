@@ -1,9 +1,8 @@
 using System;
 using System.Threading.Tasks;
-using HybridWash.Repositories.Data;
+using HybridWash.Repositories.Interfaces;
 using HybridWash.Services.DTOs.Payment;
 using HybridWash.Services.Interfaces;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using PayOS;
 using PayOS.Models;
@@ -14,14 +13,17 @@ namespace HybridWash.Services.Implementations;
 
 public class PaymentService : IPaymentService
 {
-    private readonly AutowashContext _context;
+    private readonly IBookingRepository _bookingRepository;
     private readonly PayOSClient _payOS;
+    private readonly ISystemParameterService _systemParameterService;
 
     public PaymentService(
-        AutowashContext context,
-        IConfiguration configuration)
+        IBookingRepository bookingRepository,
+        IConfiguration configuration,
+        ISystemParameterService systemParameterService)
     {
-        _context = context;
+        _bookingRepository = bookingRepository;
+        _systemParameterService = systemParameterService;
 
         // Initialize PayOS
         var clientId = configuration["PayOS:ClientId"];
@@ -33,9 +35,7 @@ public class PaymentService : IPaymentService
 
     public async Task<PaymentResponseDTO> CreateDepositPaymentLinkAsync(int bookingId, string? returnUrl = null, string? cancelUrl = null)
     {
-        var booking = await _context.Bookings
-            .Include(b => b.Vehicle)
-            .FirstOrDefaultAsync(b => b.BookingId == bookingId);
+        var booking = await _bookingRepository.GetBookingByIdWithDetailsAsync(bookingId);
 
         if (booking == null)
         {
@@ -57,11 +57,7 @@ public class PaymentService : IPaymentService
             throw new Exception($"Cannot create deposit link for booking with status: {booking.Status}");
         }
 
-        var systemParam = await _context.SystemParameters.FirstOrDefaultAsync(x => x.Id == 1);
-        if (systemParam == null)
-        {
-            throw new Exception("System parameters not configured");
-        }
+        var systemParam = await _systemParameterService.GetSystemParameterAsync();
 
         decimal finalPrice = booking.FinalPrice ?? booking.OriginalPrice ?? 0;
         decimal depositAmount = 0;
@@ -79,13 +75,12 @@ public class PaymentService : IPaymentService
 
         depositAmount = decimal.Round(depositAmount, 0, MidpointRounding.AwayFromZero);
 
-  
         if (depositAmount <= 0)
         {
             booking.DepositAmount = 0;
             booking.Status = "Deposited";
             booking.PaymentStatus = "Paid";
-            await _context.SaveChangesAsync();
+            await _bookingRepository.SaveChangesAsync();
 
             return new PaymentResponseDTO
             {
@@ -104,7 +99,7 @@ public class PaymentService : IPaymentService
         }
 
         booking.DepositAmount = depositAmount;
-        await _context.SaveChangesAsync();
+        await _bookingRepository.SaveChangesAsync();
 
         // Create PayOS payment link
         int orderCode = int.Parse(DateTimeOffset.Now.ToString("ffffff")) + bookingId; // Generate unique order code
@@ -123,7 +118,7 @@ public class PaymentService : IPaymentService
         if (booking.PaymentStatus == "Failed")
         {
             booking.PaymentStatus = "Unpaid";
-            await _context.SaveChangesAsync();
+            await _bookingRepository.SaveChangesAsync();
         }
 
         string qrImageUrl = !string.IsNullOrEmpty(paymentLink.Bin) && !string.IsNullOrEmpty(paymentLink.AccountNumber)
@@ -148,8 +143,7 @@ public class PaymentService : IPaymentService
 
     public async Task<PaymentResponseDTO> CreateFinalPaymentLinkAsync(int bookingId, string? returnUrl = null, string? cancelUrl = null)
     {
-        var booking = await _context.Bookings
-            .FirstOrDefaultAsync(b => b.BookingId == bookingId);
+        var booking = await _bookingRepository.GetBookingByIdWithDetailsAsync(bookingId);
 
         if (booking == null)
         {
@@ -195,7 +189,7 @@ public class PaymentService : IPaymentService
         if (booking.PaymentStatus == "Failed")
         {
             booking.PaymentStatus = deposit > 0 ? "PartiallyPaid" : "Unpaid";
-            await _context.SaveChangesAsync();
+            await _bookingRepository.SaveChangesAsync();
         }
 
         string qrImageUrl = !string.IsNullOrEmpty(paymentLink.Bin) && !string.IsNullOrEmpty(paymentLink.AccountNumber)
@@ -256,8 +250,7 @@ public class PaymentService : IPaymentService
                 return true;
             }
 
-            var booking = await _context.Bookings
-                .FirstOrDefaultAsync(item => item.BookingId == bookingId);
+            var booking = await _bookingRepository.GetBookingByIdWithDetailsAsync(bookingId);
             if (booking == null)
             {
                 Console.WriteLine($"[PayOS Webhook] Booking #{bookingId} not found");
@@ -269,7 +262,7 @@ public class PaymentService : IPaymentService
                 if (booking.PaymentStatus != "Paid")
                 {
                     booking.PaymentStatus = "Failed";
-                    await _context.SaveChangesAsync();
+                    await _bookingRepository.SaveChangesAsync();
                 }
 
                 return true;
@@ -306,7 +299,7 @@ public class PaymentService : IPaymentService
                 booking.PaymentStatus = "Paid";
             }
 
-            await _context.SaveChangesAsync();
+            await _bookingRepository.SaveChangesAsync();
 
             Console.WriteLine(
                 $"[PayOS Webhook] Updated Booking #{bookingId}: Status={booking.Status}, PaymentStatus={booking.PaymentStatus}");
