@@ -839,6 +839,9 @@ namespace HybridWash.Repositories.Migrations
                         .IsUnicode(false)
                         .HasColumnType("varchar(20)");
 
+                    b.Property<decimal>("VndPerPoint")
+                        .HasColumnType("decimal(18, 2)");
+
                     b.HasKey("Id");
 
                     b.ToTable("SystemParameters", (string)null);
@@ -850,7 +853,8 @@ namespace HybridWash.Repositories.Migrations
                             BikeDepositAmount = 10000m,
                             CancellationRefundDays = 1,
                             CarDepositPercentage = 10m,
-                            ContactPhone = "19001560"
+                            ContactPhone = "19001560",
+                            VndPerPoint = 10000m
                         });
                 });
 

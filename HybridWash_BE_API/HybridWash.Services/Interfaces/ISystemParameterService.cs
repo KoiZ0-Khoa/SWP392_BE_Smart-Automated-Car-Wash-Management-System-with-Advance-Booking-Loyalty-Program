@@ -7,4 +7,6 @@ public interface ISystemParameterService
 {
     Task<SystemParameterDto> GetSystemParameterAsync();
     Task<SystemParameterDto> UpdateSystemParameterAsync(SystemParameterUpdateDto updateDto);
+    Task<decimal> GetVndPerPointAsync();
+    Task<decimal> UpdateVndPerPointAsync(decimal vndPerPoint);
 }

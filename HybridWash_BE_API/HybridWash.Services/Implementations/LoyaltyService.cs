@@ -2,7 +2,6 @@ using HybridWash.Entities.Models;
 using HybridWash.Repositories.Interfaces;
 using HybridWash.Services.DTOs.Loyalty;
 using HybridWash.Services.Interfaces;
-using Microsoft.Extensions.Configuration;
 
 namespace HybridWash.Services.Implementations;
 
@@ -10,22 +9,16 @@ public class LoyaltyService : ILoyaltyService
 {
     private readonly ILoyaltyRepository _loyaltyRepository;
     private readonly ITierService _tierService;
-    private readonly decimal _vndPerPoint;
+    private readonly ISystemParameterService _systemParameterService;
 
     public LoyaltyService(
         ILoyaltyRepository loyaltyRepository,
         ITierService tierService,
-        IConfiguration configuration)
+        ISystemParameterService systemParameterService)
     {
         _loyaltyRepository = loyaltyRepository;
         _tierService = tierService;
-
-        if (!decimal.TryParse(configuration["Loyalty:VndPerPoint"], out _vndPerPoint)
-            || _vndPerPoint <= 0)
-        {
-            throw new InvalidOperationException(
-                "Loyalty:VndPerPoint must be configured with a value greater than zero.");
-        }
+        _systemParameterService = systemParameterService;
     }
 
     public async Task<LoyaltySummaryDTO?> GetSummaryAsync(int customerId)
@@ -145,8 +138,9 @@ public class LoyaltyService : ILoyaltyService
             var amountSpent = Math.Max(booking.FinalPrice ?? 0, 0);
             var pointMultiplier = await _tierService.GetPointMultiplierAsync(
                 customer.CurrentTier);
+            var vndPerPoint = await _systemParameterService.GetVndPerPointAsync();
             var earnedPoints = decimal.ToInt32(Math.Floor(
-                amountSpent / _vndPerPoint * pointMultiplier));
+                amountSpent / vndPerPoint * pointMultiplier));
 
             customer.CurrentPoints = (customer.CurrentPoints ?? 0) + earnedPoints;
             customer.TotalSpent = (customer.TotalSpent ?? 0) + amountSpent;

@@ -7,4 +7,5 @@ public class SystemParameter
     public decimal CarDepositPercentage { get; set; }
     public string ContactPhone { get; set; } = null!;
     public int CancellationRefundDays { get; set; }
+    public decimal VndPerPoint { get; set; } = 10000m;
 }

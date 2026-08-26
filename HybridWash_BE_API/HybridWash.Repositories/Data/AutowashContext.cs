@@ -597,6 +597,7 @@ public partial class AutowashContext : DbContext
             entity.Property(e => e.BikeDepositAmount).HasColumnType("decimal(18, 2)");
             entity.Property(e => e.CarDepositPercentage).HasColumnType("decimal(5, 2)");
             entity.Property(e => e.ContactPhone).HasMaxLength(20).IsUnicode(false);
+            entity.Property(e => e.VndPerPoint).HasColumnType("decimal(18, 2)");
             
             entity.HasData(
                 new SystemParameter
@@ -605,7 +606,8 @@ public partial class AutowashContext : DbContext
                     BikeDepositAmount = 10000m,
                     CarDepositPercentage = 10m,
                     ContactPhone = "19001560",
-                    CancellationRefundDays = 1
+                    CancellationRefundDays = 1,
+                    VndPerPoint = 10000m
                 });
         });
 
